@@ -13,7 +13,6 @@ class BahanOrganik(ABC):
         self._waktu_jam: int = 0
         self._status: str = "MENTAH"
         self._ph: float = 7.0 
-        self._tekstur: float = 100.0
 
     def tambah_jam_simulasi(self, suhu: float, kedap_udara: bool) -> None:
         self._waktu_jam += 1
@@ -25,9 +24,6 @@ class BahanOrganik(ABC):
 
     def get_ph(self) -> float:
         return self._ph
-
-    def get_tekstur(self) -> float:
-        return self._tekstur
 
     @property
     def waktu_jam(self) -> int:

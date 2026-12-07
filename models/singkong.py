@@ -1,11 +1,13 @@
-from config import Config
+from config import Tape
 from models.bahan_organik import BahanOrganik
+
 
 class Singkong(BahanOrganik):
     def __init__(self, berat_awal: float):
         super().__init__(berat_awal)
         self.__kadar_etanol: float = 0.0
-        self.__glukosa: float = berat_awal * 100  
+        self.__glukosa: float = berat_awal * Tape.GLUKOSA_AWAL_PER_KG  
+        self._ph = Tape.PH_AWAL                                          
 
     def reaksi_biologis(self, suhu: float, kedap_udara: bool) -> None:
         if self._status == "BUSUK":
@@ -15,14 +17,14 @@ class Singkong(BahanOrganik):
             self._status = "BUSUK"
             return
 
-        glukosa_terpakai = min(Config.LAJU_GLUKOSA, self.__glukosa)
+        laju = Tape.LAJU_GLUKOSA_PER_KG_JAM * self._berat_awal          
+        glukosa_terpakai = min(laju, self.__glukosa)
         self.__glukosa -= glukosa_terpakai
-        self.__kadar_etanol += glukosa_terpakai
+        self.__kadar_etanol += glukosa_terpakai * Tape.YIELD_ETANOL      
 
-        self._ph -= Config.LAJU_PH
-        self._tekstur = max(Config.TEKSTUR_MINIMUM, self._tekstur - 1.0)
+        self._ph -= Tape.LAJU_PH_PER_JAM                                 
 
-        if self._ph < Config.PH_MINIMUM_AMAN:
+        if self._waktu_jam >= Tape.BUSUK_SETELAH_JAM:
             self._status = "BUSUK"
         elif self.__glukosa == 0:
             self._status = "MATANG"

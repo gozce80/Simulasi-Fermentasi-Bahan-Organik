@@ -6,7 +6,7 @@ import tkinter as tk
 from dataclasses import dataclass
 from tkinter import filedialog, messagebox, ttk
 
-from config import Config
+from config import Tape, Tempe
 from cuaca import ambil_suhu_dari_ip, ambil_suhu_kota
 from exceptions import CuacaGagalError, EksporGagalError, InputTidakValidError
 from exporter import simpan_semua
@@ -16,7 +16,7 @@ from models.mesin_inkubator import SUHU_MAKS, SUHU_MIN, MesinInkubator
 from models.singkong import Singkong
 
 # Palet: netral hangat + satu aksen hijau (warna tempe/daun pisang).
-# Warna status hanya dipakai untuk menandai status bahan, bukan dekorasi.
+# Warna status hanya dipakai untuk menandai status bahan.
 BG = "#F6F4EF"
 PANEL = "#FFFFFF"
 GARIS = "#DAD6CC"
@@ -95,6 +95,8 @@ class AplikasiFermentasi(tk.Tk):
         self.var_berat = tk.StringVar(value="0.3")
         self.var_suhu = tk.StringVar(value="30")
         self.var_jam = tk.StringVar(value="48")
+        self.var_interval = tk.StringVar(value="1")
+        self.interval_tabel = 1
         self.var_mode_suhu = tk.StringVar(value="manual")
         self.var_kota = tk.StringVar()
 
@@ -139,7 +141,7 @@ class AplikasiFermentasi(tk.Tk):
         tk.Label(header, text="Simulasi Fermentasi", bg=BG, fg=TEKS, font=(FONT, 18, "bold")).pack(anchor="w")
         tk.Label(
             header,
-            text="Pilih bahan, atur berat dan suhu inkubator, lalu lihat perubahan pH dan tekstur per jam.",
+            text="Pilih bahan, atur berat dan suhu inkubator, lalu lihat perubahan pH per jam.",
             bg=BG, fg=TEKS_LEMAH, font=(FONT, 10),
         ).pack(anchor="w", pady=(2, 0))
 
@@ -218,6 +220,10 @@ class AplikasiFermentasi(tk.Tk):
         self.field_berat = self._field(form, "Berat bahan", "kg", self.var_berat, "Lebih dari 0.")
         self._bangun_field_suhu(form)
         self.field_jam = self._field(form, "Lama inkubasi", "jam", self.var_jam, "Bilangan bulat, lebih dari 0.")
+        self.field_interval = self._field(
+            form, "Tabel tiap", "jam", self.var_interval,
+            "Tampilkan baris tiap N jam. Isi 1 untuk semua jam.",
+        )
 
         # Simulasi menghitung semua jam sekaligus; Realtime maju satu jam tiap satu jam nyata.
         baris_jalan = tk.Frame(form, bg=PANEL)
@@ -284,7 +290,7 @@ class AplikasiFermentasi(tk.Tk):
         ringkas = self._kartu(kanan, padx=6, pady=6)
         ringkas.grid(row=0, column=0, sticky="ew")
         self.nilai = {}
-        for i, (kunci, judul) in enumerate([("status", "Status"), ("ph", "pH"), ("tekstur", "Tekstur"), ("jam", "Jam")]):
+        for i, (kunci, judul) in enumerate([("status", "Status"), ("ph", "pH"), ("jam", "Jam")]):
             sel = tk.Frame(ringkas.isi, bg=PANEL)
             sel.grid(row=0, column=i, sticky="w", padx=14, pady=(8, 8))
             tk.Label(sel, text=judul, bg=PANEL, fg=TEKS_LEMAH, font=(FONT, 9)).pack(anchor="w")
@@ -312,7 +318,7 @@ class AplikasiFermentasi(tk.Tk):
         wadah = tk.Frame(tabel.isi, bg=PANEL)
         wadah.pack(fill="both", expand=True)
 
-        kolom = [("jam", "JAM", 70), ("status", "STATUS", 140), ("ph", "pH", 90), ("tekstur", "TEKSTUR", 90)]
+        kolom = [("jam", "JAM", 70), ("status", "STATUS", 140), ("ph", "pH", 90)]
         self.tabel = ttk.Treeview(wadah, columns=[k for k, _, _ in kolom], show="headings", height=6)
         for kunci, judul, lebar in kolom:
             self.tabel.heading(kunci, text=judul, anchor="w")
@@ -462,7 +468,10 @@ class AplikasiFermentasi(tk.Tk):
         berat = self._baca_angka(self.field_berat, float, lambda b: b > 0, "Isi angka lebih dari 0, misalnya 0.3.")
         suhu = self._baca_suhu()
         jam = self._baca_angka(self.field_jam, int, lambda j: j > 0, "Isi bilangan bulat lebih dari 0.")
-        if berat is None or suhu is None or jam is None:
+        interval = self._baca_angka(
+            self.field_interval, int, lambda n: n > 0, "Isi bilangan bulat lebih dari 0.",
+        )
+        if berat is None or suhu is None or jam is None or interval is None:
             return False
 
         kunci = self.var_bahan.get()
@@ -477,6 +486,7 @@ class AplikasiFermentasi(tk.Tk):
         self.kunci_bahan = kunci
         self.suhu_dipakai = suhu
         self.jam_target = jam
+        self.interval_tabel = interval
         return True
 
     def _majukan(self, jam):
@@ -569,13 +579,16 @@ class AplikasiFermentasi(tk.Tk):
         status = bahan.status
         self.nilai["status"].configure(text=status, fg=WARNA_STATUS.get(status, TEKS))
         self.nilai["ph"].configure(text=f"{bahan.get_ph():.2f}")
-        self.nilai["tekstur"].configure(text=f"{bahan.get_tekstur():.1f}")
         self.nilai["jam"].configure(text=f"{bahan.waktu_jam} / {self.jam_target}")
         self.tombol_simpan.atur(aktif=bool(self.mesin.riwayat))
 
         self.tabel.delete(*self.tabel.get_children())
-        for r in self.mesin.riwayat:
-            nilai = (r["jam"], r["status"], f"{r['ph']:.2f}", f"{r['tekstur']:.1f}")
+        riwayat = self.mesin.riwayat
+        for r in riwayat:
+            # Baris ditampilkan tiap N jam, plus baris terakhir supaya kondisi akhir selalu terlihat
+            if r["jam"] % self.interval_tabel != 0 and r is not riwayat[-1]:
+                continue
+            nilai = (r["jam"], r["status"], f"{r['ph']:.2f}")
             self.tabel.insert("", "end", values=nilai, tags=(r["status"],))
         baris = self.tabel.get_children()
         if self.realtime_aktif and baris:
@@ -603,10 +616,10 @@ class AplikasiFermentasi(tk.Tk):
 
         jam = [r["jam"] for r in riwayat]
         ph = [r["ph"] for r in riwayat]
-        tampil_batas = self.kunci_bahan == "singkong"
+        ph_awal = Tape.PH_AWAL if self.kunci_bahan == "singkong" else Tempe.PH_AWAL
 
         kiri, kanan, atas, bawah = 44, lebar - 16, 12, tinggi - 28
-        y_min = min(ph + ([Config.PH_MINIMUM_AMAN] if tampil_batas else [])) - 0.2
+        y_min = min(ph + [ph_awal]) - 0.2
         y_maks = max(ph + [7.0]) + 0.2
         # Sumbu jam selalu sampai target, jadi di mode realtime garis tumbuh dari kiri ke kanan.
         x_maks = max(self.jam_target, jam[-1], 1)
@@ -624,15 +637,7 @@ class AplikasiFermentasi(tk.Tk):
             nilai_x = round(x_maks * i / 4)
             c.create_text(sx(nilai_x), bawah + 14, text=f"{nilai_x} j", fill=TEKS_LEMAH, font=(FONT, 8))
 
-        if tampil_batas:
-            y = sy(Config.PH_MINIMUM_AMAN)
-            c.create_line(kiri, y, kanan, y, fill=MERAH, dash=(4, 3))
-            c.create_text(
-                kanan, y - 8, anchor="e", fill=MERAH, font=(FONT, 8),
-                text=f"Batas aman pH {Config.PH_MINIMUM_AMAN}",
-            )
-
-        titik = [(sx(0), sy(7.0))] + [(sx(j), sy(p)) for j, p in zip(jam, ph)]
+        titik = [(sx(0), sy(ph_awal))] + [(sx(j), sy(p)) for j, p in zip(jam, ph)]
         c.create_line(*[v for t in titik for v in t], fill=AKSEN, width=2)
         # Titik per jam hanya saat masih jarang, supaya tiap update realtime terlihat.
         if len(titik) <= 60:

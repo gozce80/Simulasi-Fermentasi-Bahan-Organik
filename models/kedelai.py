@@ -1,11 +1,11 @@
-from config import Config
+from config import Tempe
 from models.bahan_organik import BahanOrganik
+
 
 class Kedelai(BahanOrganik):
     def __init__(self, berat_awal: float):
         super().__init__(berat_awal)
-        self.__kadar_miselium: float = 0.0
-        self.__suhu_internal: float = 0.0
+        self._ph = Tempe.PH_AWAL                                         
 
     def reaksi_biologis(self, suhu: float, kedap_udara: bool) -> None:
         if self._status == "BUSUK":
@@ -15,19 +15,11 @@ class Kedelai(BahanOrganik):
             self._status = "BUSUK"
             return
 
-        self.__kadar_miselium += Config.LAJU_GLUKOSA
-        self.__suhu_internal = suhu + self.__kadar_miselium * 0.1
+        self._ph += Tempe.LAJU_PH_PER_JAM                                
 
-        self._ph += Config.LAJU_PH
-        self._tekstur = max(Config.TEKSTUR_MINIMUM, self._tekstur - 1.0)
-
-        if self.__kadar_miselium >= self._berat_awal * 20:
+        if self._waktu_jam >= Tempe.BUSUK_SETELAH_JAM:                   
+            self._status = "BUSUK"
+        elif self._waktu_jam >= Tempe.MATANG_JAM:                        
             self._status = "MATANG"
         else:
             self._status = "FERMENTASI"
-
-    def get_kadar_miselium(self) -> float:
-        return self.__kadar_miselium
-
-    def get_suhu_internal(self) -> float:
-        return self.__suhu_internal

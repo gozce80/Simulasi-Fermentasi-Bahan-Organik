@@ -38,7 +38,7 @@ class MesinInkubator:
         b = self.__bahan
         laporan = (
             f"Jam {b.waktu_jam:02d} | Status: {b.status:10} | "
-            f"pH: {b.get_ph():.2f} | Tekstur: {b.get_tekstur():.1f}"
+            f"pH: {b.get_ph():.2f}"
         )
         self.__log.append(laporan)
         self.__riwayat.append({
@@ -46,7 +46,6 @@ class MesinInkubator:
             "jam": b.waktu_jam,
             "status": b.status,
             "ph": round(b.get_ph(), 2),
-            "tekstur": round(b.get_tekstur(), 1),
             "suhu_lingkungan": self.suhu_lingkungan,
             "kedap_udara": self.kedap_udara,
         })
