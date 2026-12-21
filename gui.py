@@ -1,13 +1,15 @@
 import contextlib
 import io
+import logging
 import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass
+from typing import Callable
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from config import SUHU_INKUBATOR_MAKS, SUHU_INKUBATOR_MIN, Tape, Tempe
-from cuaca import ambil_suhu_dari_ip, ambil_suhu_kota
+from cuaca import cari_lokasi, deteksi_lokasi_ip, label_lokasi, suhu_di
 from exceptions import CuacaGagalError, EksporGagalError, InputTidakValidError
 from exporter import simpan_semua
 from ilustrasi import gambar_ilustrasi
@@ -79,6 +81,21 @@ def hari_dari_jam(jam):
     return jam // 24
 
 
+@dataclass(frozen=True)
+class Cuaca:
+    lokasi: dict
+    suhu: float
+    dari_ip: bool
+
+    @classmethod
+    def ambil(cls, cari: Callable[[], dict], dari_ip: bool):
+        lokasi = cari()
+        suhu = suhu_di(lokasi)
+        if not SUHU_INKUBATOR_MIN <= suhu <= SUHU_INKUBATOR_MAKS:
+            raise CuacaGagalError(f"Suhu {suhu:g} °C di luar rentang inkubator.")
+        return cls(lokasi, suhu, dari_ip)
+
+
 @dataclass
 class Field:
     kotak: Kartu
@@ -109,8 +126,11 @@ class AplikasiFermentasi(tk.Tk):
         self._kunci_banding: str | None = None
 
         # Suhu dari API disimpan terpisah supaya angka di input manual tidak tertimpa.
-        self.suhu_cuaca: float | None = None
-        self._hasil_cuaca = None
+        self._cuaca: Cuaca | None = None
+        self.var_menit = tk.StringVar(value="15")
+        self._id_cuaca = None
+        self._versi_lokasi = 0
+        self._hasil_cuaca: Cuaca | str
         self._thread_cuaca: threading.Thread | None = None
 
         self.var_bahan = tk.StringVar(value="singkong")
@@ -146,6 +166,7 @@ class AplikasiFermentasi(tk.Tk):
         self._perbarui_tombol_jalan()
 
         self.var_kota.trace_add("write", lambda *_: self._kota_berubah())
+        self.var_menit.trace_add("write", lambda *_: self._jadwal_cuaca())
         self.bind("<Return>", lambda _e: self.jalankan_simulasi())
         self.protocol("WM_DELETE_WINDOW", self._tutup)
 
@@ -328,6 +349,10 @@ class AplikasiFermentasi(tk.Tk):
             relief="flat", bd=0, padx=0, pady=2, cursor="hand2",
         )
         self.tombol_ip.pack(anchor="w", pady=(6, 0))
+        self.field_menit = self._field(
+            self.baris_cuaca, "Perbarui suhu setiap", "menit", self.var_menit,
+            "Pembaruan dimulai setelah suhu pertama diterima.",
+        )
 
         # Kedua kotak berbagi satu label pesan di bawah slot.
         pesan = self._label_pesan(induk)
@@ -526,6 +551,8 @@ class AplikasiFermentasi(tk.Tk):
         self._gambar_animasi()
 
     def _pilih_mode_suhu(self, mode):
+        if mode != self.var_mode_suhu.get():
+            self._kota_berubah()
         self.var_mode_suhu.set(mode)
         # Mode suhu kontrol sekunder, jadi yang aktif cukup hijau muda.
         self._warnai_pilihan(self.tombol_mode_suhu, mode, AKSEN_LEMBUT, AKSEN, AKSEN_LEMBUT_HOVER)
@@ -537,7 +564,7 @@ class AplikasiFermentasi(tk.Tk):
             self._tandai(self.field_suhu)
         else:
             self.baris_cuaca.pack(fill="x")
-            self._tandai(self.field_kota, sukses=self.suhu_cuaca is not None)
+            self._tandai(self.field_kota, sukses=self._cuaca is not None)
 
     def _tandai(self, field, error=None, sukses=False):
         # Tanpa error: tampilkan teks bantuan. Dengan error: teks dan bingkai jadi merah.
@@ -551,10 +578,11 @@ class AplikasiFermentasi(tk.Tk):
     # Suhu dari cuaca
 
     def _kota_berubah(self):
-        # Kota diganti setelah suhu diambil: suhu lama tidak berlaku lagi.
-        if self.suhu_cuaca is not None:
-            self.suhu_cuaca = None
-            self.field_kota.bantuan = "Kota berubah. Tekan Ambil suhu lagi."
+        self._versi_lokasi += 1
+        self._batal_cuaca()
+        self._cuaca = None
+        self.field_kota.bantuan = "Tekan Ambil suhu atau gunakan lokasi perangkat."
+        if self.var_mode_suhu.get() == "cuaca":
             self._tandai(self.field_kota)
 
     def ambil_cuaca_kota(self):
@@ -562,31 +590,55 @@ class AplikasiFermentasi(tk.Tk):
         if not kota:
             self._tandai(self.field_kota, "Isi nama kota dulu, misalnya Bandung.")
             return
-        # Hasil disamakan dengan versi IP: (suhu, label lokasi, kota baru atau None).
-        self._ambil_cuaca(lambda: (*ambil_suhu_kota(kota), None), f"Mencari suhu di {kota}…")
+        self._ambil_cuaca(lambda: cari_lokasi(kota), f"Mencari suhu di {kota}…")
 
     def ambil_cuaca_ip(self):
-        self._ambil_cuaca(ambil_suhu_dari_ip, "Mendeteksi lokasi perangkat dari IP…")
+        self._ambil_cuaca(deteksi_lokasi_ip, "Mendeteksi lokasi perangkat dari IP…", dari_ip=True)
 
-    def _ambil_cuaca(self, fungsi, pesan_tunggu):
-        if self._thread_cuaca and self._thread_cuaca.is_alive():
+    def _batal_cuaca(self):
+        if self._id_cuaca is not None:
+            self.after_cancel(self._id_cuaca)
+            self._id_cuaca = None
+
+    def _menit_cuaca(self):
+        # Saat trace_add berjalan, teks Entry masih bisa berisi nilai lama.
+        teks = self.var_menit.get().strip()
+        if teks.isdecimal() and len(teks) <= 4 and 1 <= int(teks) <= 1440:
+            self._tandai(self.field_menit)
+            return int(teks)
+        self._tandai(self.field_menit, "Isi 1–1440 menit. Pembaruan otomatis dijeda.")
+        return None
+
+    def _jadwal_cuaca(self):
+        self._batal_cuaca()
+        menit = self._menit_cuaca()
+        if menit and self._cuaca and not self._thread_cuaca:
+            self._id_cuaca = self.after(menit * 60000, self._ulang_cuaca)
+
+    def _ulang_cuaca(self):
+        self._id_cuaca = None
+        cuaca = self._cuaca
+        if cuaca:
+            self._ambil_cuaca(lambda: cuaca.lokasi, "Memperbarui suhu…")
+
+    def _ambil_cuaca(self, cari: Callable[[], dict], pesan_tunggu: str, dari_ip=False):
+        if self._thread_cuaca or not self._menit_cuaca():
             return
+        self._batal_cuaca()
+        self._versi_request = self._versi_lokasi
         self.tombol_ambil.atur(teks="Mengambil…", aktif=False)
         self.tombol_ip.configure(state="disabled")
         self.field_kota.pesan.configure(text=pesan_tunggu, fg=TEKS_LEMAH)
 
         def kerja():
             try:
-                self._hasil_cuaca = (fungsi(), None)
-            except CuacaGagalError as e:
-                self._hasil_cuaca = (None, str(e))
+                self._hasil_cuaca = Cuaca.ambil(cari, dari_ip)
+            except CuacaGagalError as error:
+                self._hasil_cuaca = str(error)
             except Exception:
-                # Thread tidak boleh berakhir tanpa hasil, nanti _cek_cuaca menunggu selamanya.
-                self._hasil_cuaca = (None, "Gagal mengambil data cuaca. Coba lagi.")
+                logging.exception("Gagal membaca cuaca")
+                self._hasil_cuaca = "Gagal membaca cuaca. Coba lagi."
 
-        # Request jaringan di thread supaya jendela tidak membeku. Widget tkinter
-        # hanya boleh disentuh dari thread utama, jadi hasilnya dibaca lewat polling after().
-        self._hasil_cuaca = None
         self._thread_cuaca = threading.Thread(target=kerja, daemon=True)
         self._thread_cuaca.start()
         self.after(100, self._cek_cuaca)
@@ -596,22 +648,31 @@ class AplikasiFermentasi(tk.Tk):
             self.after(100, self._cek_cuaca)
             return
 
+        self._thread_cuaca = None
         self.tombol_ambil.atur(teks="Ambil suhu", aktif=True)
         self.tombol_ip.configure(state="normal")
-        hasil, error = self._hasil_cuaca
-        if error:
-            self.suhu_cuaca = None
-            self._tandai(self.field_kota, error)
+        if self._versi_request != self._versi_lokasi:
             return
+        hasil = self._hasil_cuaca
+        if isinstance(hasil, Cuaca):
+            self._terapkan_cuaca(hasil)
+        else:
+            pesan = hasil
+            if self._cuaca:
+                pesan += f" Masih memakai {self._cuaca.suhu:g} °C di {label_lokasi(self._cuaca.lokasi)}."
+            self._tandai(self.field_kota, pesan)
+        self._jadwal_cuaca()
 
-        suhu, lokasi, kota_baru = hasil
-        sumber = "saat ini (Open-Meteo)"
-        if kota_baru is not None:
-            # Isi kolom kota dulu: _kota_berubah mengosongkan suhu lama, baru suhu baru disimpan.
-            self.var_kota.set(kota_baru)
-            sumber = "saat ini, lokasi diperkirakan dari IP (Open-Meteo)"
-        self.suhu_cuaca = suhu
-        self.field_kota.bantuan = f"{lokasi}: {suhu:g} °C {sumber}."
+    def _terapkan_cuaca(self, cuaca: Cuaca):
+        if cuaca.dari_ip:
+            self.var_kota.set(cuaca.lokasi["nama"])
+        self._cuaca = cuaca
+        if self.realtime_aktif and self._realtime_cuaca:
+            self.mesin.suhu_lingkungan = self.suhu_dipakai = cuaca.suhu
+            self._perbarui_judul_animasi()
+        lokasi = label_lokasi(cuaca.lokasi)
+        waktu = time.strftime("%H:%M:%S")
+        self.field_kota.bantuan = f"{lokasi}, {cuaca.suhu:g} °C. Data Open-Meteo diambil pukul {waktu}."
         self._tandai(self.field_kota, sukses=True)
 
     # Membaca dan memeriksa input
@@ -633,17 +694,10 @@ class AplikasiFermentasi(tk.Tk):
                 self.field_suhu, float, lambda s: SUHU_INKUBATOR_MIN <= s <= SUHU_INKUBATOR_MAKS,
                 f"Isi angka {SUHU_INKUBATOR_MIN:g}–{SUHU_INKUBATOR_MAKS:g}.",
             )
-        if self.suhu_cuaca is None:
+        if self._cuaca is None:
             self._tandai(self.field_kota, "Ambil suhu dari kota dulu, atau pilih Isi manual.")
             return None
-        if not SUHU_INKUBATOR_MIN <= self.suhu_cuaca <= SUHU_INKUBATOR_MAKS:
-            self._tandai(
-                self.field_kota,
-                f"Suhu {self.suhu_cuaca:g} °C di luar rentang inkubator "
-                f"{SUHU_INKUBATOR_MIN:g}–{SUHU_INKUBATOR_MAKS:g} °C.",
-            )
-            return None
-        return self.suhu_cuaca
+        return self._cuaca.suhu
 
     def _siapkan_mesin(self):
         # Baca form dan buat mesin baru. Kembalikan False kalau ada input yang salah.
@@ -704,6 +758,7 @@ class AplikasiFermentasi(tk.Tk):
         if not self._siapkan_mesin():
             return
         self.realtime_aktif = True
+        self._realtime_cuaca = self.var_mode_suhu.get() == "cuaca"
         self._perbarui_tombol_jalan()
         self._tampilkan_hasil()
         self._jadwalkan_jam_berikutnya()
@@ -762,6 +817,10 @@ class AplikasiFermentasi(tk.Tk):
 
     # Menampilkan hasil
 
+    def _perbarui_judul_animasi(self):
+        nama = BAHAN[self.kunci_bahan]["label"]
+        self.judul_anim.configure(text=f"Animasi proses · {nama} · {self.suhu_dipakai:g} °C")
+
     def _tampilkan_hasil(self):
         bahan = self.mesin.bahan
         status = bahan.status
@@ -784,8 +843,7 @@ class AplikasiFermentasi(tk.Tk):
 
         self._perbarui_grafik()
 
-        nama = BAHAN[self.kunci_bahan]["label"]
-        self.judul_anim.configure(text=f"Animasi proses · {nama} · {self.suhu_dipakai:g} °C")
+        self._perbarui_judul_animasi()
 
         # Realtime: animasi selalu menyusul jam terbaru
         if self.realtime_aktif:
@@ -1126,6 +1184,7 @@ class AplikasiFermentasi(tk.Tk):
             parent=self,
         ):
             return
+        self._batal_cuaca()
         self._hentikan_animasi()
         self.destroy()
 

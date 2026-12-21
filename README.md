@@ -51,6 +51,18 @@ Program menjalankan dua skenario (tape dan tempe), mencetak laporan per interval
 
 ### Antarmuka grafis
 
+Pilih **Dari cuaca kota**, atur **Perbarui suhu setiap** (1–1440 menit,
+nilai awal 15 menit), lalu klik **Ambil suhu** atau gunakan lokasi IP.
+Setelah pengambilan pertama berhasil, aplikasi meminta suhu pada koordinat
+yang sama setiap interval waktu nyata. Mengedit interval mengatur ulang timer.
+Jadwal tetap berjalan selama mode cuaca aktif, termasuk setelah Realtime
+selesai. Ganti kota, pilih **Isi manual**, atau tutup aplikasi untuk menghentikannya.
+
+Realtime yang dimulai dengan cuaca memakai suhu terakhir yang berhasil
+diambil untuk langkah jam berikutnya. Jika pembaruan gagal, suhu sebelumnya
+tetap dipakai dan aplikasi mencoba lagi pada interval berikutnya.
+Simulasi instan dan perbandingan memakai suhu saat dijalankan.
+
 ```bash
 python gui.py
 ```

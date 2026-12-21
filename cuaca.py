@@ -80,7 +80,7 @@ def deteksi_lokasi_ip() -> dict:
             raise CuacaGagalError("Lokasi perangkat tidak bisa dideteksi. Ketik nama kota manual.") from e
 
 
-def _suhu_di(lokasi: dict) -> float:
+def suhu_di(lokasi: dict) -> float:
     data = _ambil_json(URL_CUACA, {
         "latitude": lokasi["latitude"],
         "longitude": lokasi["longitude"],
@@ -92,17 +92,17 @@ def _suhu_di(lokasi: dict) -> float:
         raise CuacaGagalError("Data suhu tidak ada di balasan server cuaca.") from e
 
 
-def _label(lokasi: dict) -> str:
+def label_lokasi(lokasi: dict) -> str:
     return f"{lokasi['nama']}, {lokasi['negara']}" if lokasi["negara"] else lokasi["nama"]
 
 
 def ambil_suhu_kota(nama_kota: str) -> tuple[float, str]:
     """Kembalikan (suhu °C saat ini, label lokasi) untuk kota yang diminta."""
     lokasi = cari_lokasi(nama_kota)
-    return _suhu_di(lokasi), _label(lokasi)
+    return suhu_di(lokasi), label_lokasi(lokasi)
 
 
 def ambil_suhu_dari_ip() -> tuple[float, str, str]:
     """Kembalikan (suhu °C saat ini, label lokasi, nama kota) dari lokasi IP perangkat."""
     lokasi = deteksi_lokasi_ip()
-    return _suhu_di(lokasi), _label(lokasi), lokasi["nama"]
+    return suhu_di(lokasi), label_lokasi(lokasi), lokasi["nama"]
