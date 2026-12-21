@@ -335,6 +335,22 @@ class AplikasiFermentasi(tk.Tk):
         baris_kota.pack(fill="x")
         kotak_kota, entry_kota = self._kotak_input(baris_kota, self.var_kota)
         kotak_kota.pack(side="left", fill="x", expand=True)
+        placeholder = tk.Label(
+            entry_kota, text="Kota/Kabupaten", font=entry_kota["font"],
+            bg=PANEL, fg=TEKS_LEMAH, cursor="xterm", bd=0, padx=0, pady=0,
+        )
+
+        def tampilkan_placeholder(*_):
+            if self.var_kota.get() or entry_kota.focus_get() == entry_kota:
+                placeholder.place_forget()
+            else:
+                placeholder.place(x=2, rely=0.5, anchor="w")
+
+        placeholder.bind("<Button-1>", lambda _: entry_kota.focus_set())
+        entry_kota.bind("<FocusIn>", lambda _: placeholder.place_forget(), add="+")
+        entry_kota.bind("<FocusOut>", tampilkan_placeholder, add="+")
+        self.var_kota.trace_add("write", tampilkan_placeholder)
+        tampilkan_placeholder()
         self.tombol_ambil = self._tombol_lembut(
             baris_kota, "Ambil suhu", self.ambil_cuaca_kota, font=(FONT, 9, "bold"), lebar=96,
         )
